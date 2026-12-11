@@ -6,7 +6,7 @@ use warnings;
 use File::Find;
 use File::Path qw(make_path);
 use File::Basename qw(dirname);
-use File::Copy qw(move, copy);
+use File::Copy qw(move copy);
 
 my (%idx, @text, %refs);
 my @extensions = qw(tscn tres gd cfg godot shader gdshader cs);
