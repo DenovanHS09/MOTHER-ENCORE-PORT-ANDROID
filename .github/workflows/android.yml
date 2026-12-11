@@ -157,24 +157,29 @@ jobs:
           test -s "$DEST/android_release.apk"
           ls -lh "$DEST"/android_*.apk
 
-      - name: Importar recursos (dos pasadas verificadas)
+      - name: Importar recursos (esperar finalización real)
         shell: bash
         run: |
           set -euo pipefail
-          for pass in 1 2; do
-            log="/tmp/godot-import-$pass.log"
-            echo "=== Importación $pass/2 ==="
-            if ! godot --path . --editor --quit > "$log" 2>&1; then
-              tail -n 120 "$log"
-              echo "::error::Godot falló durante la importación $pass"
-              exit 1
-            fi
-            tail -n 35 "$log"
-          done
-          if grep -E 'ERROR: (Cannot open file|Failed loading resource|Parse Error|SCRIPT ERROR|No loader found)' /tmp/godot-import-2.log; then
-            echo "::error::Persisten errores de carga o importación después de la segunda pasada"
+          log="/tmp/godot-import.log"
+          echo "=== Importación completa de recursos con Godot 3.6.2 ==="
+          # En Godot 3, --quit solo cierra el editor tras un frame y no espera
+          # a que termine el escaneo/importación asíncrona. --import sí espera
+          # a que finalicen las importaciones antes de salir.
+          if ! godot --path . --editor --import > "$log" 2>&1; then
+            tail -n 160 "$log"
+            echo "::error::Godot falló durante la importación de recursos"
             exit 1
           fi
+          tail -n 80 "$log"
+          if grep -E 'ERROR: (Cannot open file|Failed loading resource|Parse Error|SCRIPT ERROR|No loader found)' "$log"; then
+            echo "::error::Persisten errores de carga o importación tras completar --import"
+            exit 1
+          fi
+          test -d .import || { echo "::error::Godot no creó el directorio .import"; exit 1; }
+          imported=$(find .import -type f | wc -l)
+          echo "Archivos importados generados: $imported"
+          (( imported > 0 )) || { echo "::error::La importación no generó artefactos"; exit 1; }
 
       - name: Configurar firma Android
         shell: bash
