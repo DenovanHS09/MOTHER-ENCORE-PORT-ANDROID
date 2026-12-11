@@ -59,6 +59,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          perl -c fixcase.pl
           perl fixcase.pl
 
       - name: Arreglar iconos de objetos (rutas sin distinción de caso)
