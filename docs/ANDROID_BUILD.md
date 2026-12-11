@@ -35,8 +35,7 @@ No se debe considerar esta clave histórica una firma segura para distribución 
 El proceso verifica:
 
 - Parámetros y archivos de entrada.
-- Corrección de rutas `res://` que difieren solo en mayúsculas/minúsculas, con detección de colisiones y validación Perl previa.
-- Normalización de iconos de objetos frente a los nombres de los datos YAML, también insensible al caso.
+- Corrección manual en el repositorio de las rutas `res://` que diferían en mayúsculas/minúsculas. Los nombres de los recursos quedan normalizados en el propio árbol de archivos; `fixcase.pl` se conserva sin modificaciones y no se ejecuta durante la compilación.
 - División íntegra de los 31 cuadros de la nube.
 - Restauración de caché de recursos importados de Godot 3.6.2 y validación de la importación completa. La primera ejecución sin caché puede tardar más; las siguientes reutilizan los recursos cuando las fuentes y configuraciones no cambian.
 - Errores de carga e importación persistentes.
