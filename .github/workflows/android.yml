@@ -55,56 +55,6 @@ jobs:
           [[ "$RELEASE_MODE" == "true" || "$RELEASE_MODE" == "false" ]] || { echo "::error::Modo de compilación inválido"; exit 1; }
           echo "Modo: $RELEASE_MODE; lookahead: $LOOKAHEAD"
 
-      - name: Arreglar mayúsculas
-        shell: bash
-        run: |
-          set -euo pipefail
-          perl -c fixcase.pl
-          perl fixcase.pl
-
-      - name: Arreglar iconos de objetos (rutas sin distinción de caso)
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          from shutil import copy2
-
-          icons_dir = Path("Graphics/Objects/Items")
-          items_dir = Path("Data/Items")
-          icons = {}
-          for path in icons_dir.iterdir():
-              if path.is_file() and path.suffix.casefold() == ".png":
-                  key = path.stem.casefold()
-                  if key in icons and icons[key] != path:
-                      raise SystemExit(f"Colisión de iconos sin distinción de caso: {icons[key]} / {path}")
-                  icons[key] = path
-
-          seen_items = set()
-          copied = 0
-          for item in items_dir.iterdir():
-              if not item.is_file() or item.suffix.casefold() != ".yaml":
-                  continue
-              key = item.stem.casefold()
-              if key in seen_items:
-                  raise SystemExit(f"Colisión de archivos YAML sin distinción de caso: {item.stem}")
-              seen_items.add(key)
-              source = icons.get(key)
-              if source is None:
-                  continue
-
-              target = icons_dir / f"{item.stem}.png"
-              if source.name == target.name:
-                  continue
-              if target.exists():
-                  print(f"ya existe destino exacto, no se sobrescribe: {target}")
-                  continue
-              copy2(source, target)
-              copied += 1
-              print(f"icono: {source.name} -> {target.name}")
-
-          print(f"iconos corregidos: {copied}")
-          PY
       - name: Dividir hoja de la nube
         shell: bash
         run: |
