@@ -36,7 +36,8 @@ El proceso verifica:
 
 - Parámetros y archivos de entrada.
 - División íntegra de los 31 cuadros de la nube.
-- Dos pasadas de importación Godot y errores de recursos persistentes.
+- Restauración de caché de recursos importados de Godot 3.6.2 y validación de la importación completa. La primera ejecución sin caché puede tardar más; las siguientes reutilizan los recursos cuando las fuentes y configuraciones no cambian.
+- Errores de carga e importación persistentes.
 - Código de salida real de la exportación.
 - Integridad ZIP del APK.
 - Metadatos del paquete Android.
