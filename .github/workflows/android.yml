@@ -157,12 +157,21 @@ jobs:
           test -s "$DEST/android_release.apk"
           ls -lh "$DEST"/android_*.apk
 
+      - name: Restaurar caché de recursos Godot
+        uses: actions/cache@v4
+        with:
+          path: .import/
+          key: godot-import-3.6.2-${{ runner.os }}-${{ hashFiles('**/*.import', '**/*.png', '**/*.jpg', '**/*.jpeg', '**/*.webp', '**/*.mp3', '**/*.ogg', '**/*.wav', '**/*.ttf', '**/*.otf') }}
+          restore-keys: |
+            godot-import-3.6.2-${{ runner.os }}-
+
       - name: Importar recursos (esperar finalización real)
         shell: bash
         run: |
           set -euo pipefail
           log="/tmp/godot-import.log"
-          echo "=== Importación completa de recursos con Godot 3.6.2 ==="
+          echo "=== Importación de recursos con Godot 3.6.2 ==="
+          started=$(date +%s)
           # En Godot 3, --quit solo cierra el editor tras un frame y no espera
           # a que termine el escaneo/importación asíncrona. --import sí espera
           # a que finalicen las importaciones antes de salir.
@@ -178,7 +187,8 @@ jobs:
           fi
           test -d .import || { echo "::error::Godot no creó el directorio .import"; exit 1; }
           imported=$(find .import -type f | wc -l)
-          echo "Archivos importados generados: $imported"
+          echo "Archivos importados disponibles: $imported"
+          echo "Duración de importación: $(( $(date +%s) - started )) s"
           (( imported > 0 )) || { echo "::error::La importación no generó artefactos"; exit 1; }
 
       - name: Configurar firma Android
