@@ -1,71 +1,112 @@
 name: android-debug
+
 on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
   workflow_dispatch:
     inputs:
       release:
-        description: "Compilar en modo RELEASE (true) o DEBUG (false)"
-        default: "true"
+        description: "Compilar APK de distribución (requiere secretos de firma)"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+        required: true
       lookahead:
-        description: "Batching 2D: item_reordering_lookahead (4 = normal; prueba 32)"
+        description: "Batching 2D: item_reordering_lookahead (1–64; 4 = normal)"
+        type: string
         default: "4"
+        required: true
+
+permissions:
+  contents: read
+
 jobs:
   export:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     container:
       image: barichello/godot-ci:3.6.2
+    env:
+      RELEASE_MODE: ${{ github.event.inputs.release || 'false' }}
+      LOOKAHEAD: ${{ github.event.inputs.lookahead || '4' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Comprobar archivos
+
+      - name: Comprobar archivos y parámetros
+        shell: bash
         run: |
-          # Avisa si TouchControls.gd se subio incompleto (por ejemplo, un copiar y pegar cortado).
+          set -euo pipefail
           f=Scripts/global/TouchControls.gd
-          echo "TouchControls.gd: $(wc -l < $f) lineas"
-          echo "primera linea: $(head -n 1 $f)"
-          echo "ultima linea:  $(tail -n 1 $f)"
-          if tail -n 3 $f | grep -q "fin de TouchControls.gd"; then
-            echo "OK: TouchControls.gd esta completo"
-          else
-            echo "ADVERTENCIA: TouchControls.gd no termina con la marca de fin: puede estar incompleto o ser una version antigua"
+          test -s "$f" || { echo "::error::No existe TouchControls.gd o está vacío"; exit 1; }
+          echo "TouchControls.gd: $(wc -l < "$f") líneas"
+          echo "primera línea: $(head -n 1 "$f")"
+          echo "última línea:  $(tail -n 1 "$f")"
+          if ! tail -n 3 "$f" | grep -q "fin de TouchControls.gd"; then
+            echo "::warning::TouchControls.gd no termina con la marca de fin conocida"
           fi
-      - name: Arreglar mayusculas
-        run: perl fixcase.pl
-      - name: Arreglar iconos de objetos
+
+          [[ "$LOOKAHEAD" =~ ^[0-9]+$ ]] || { echo "::error::lookahead debe ser un entero"; exit 1; }
+          (( LOOKAHEAD >= 1 && LOOKAHEAD <= 64 )) || { echo "::error::lookahead debe estar entre 1 y 64"; exit 1; }
+          [[ "$RELEASE_MODE" == "true" || "$RELEASE_MODE" == "false" ]] || { echo "::error::Modo de compilación inválido"; exit 1; }
+          echo "Modo: $RELEASE_MODE; lookahead: $LOOKAHEAD"
+
+      - name: Arreglar mayúsculas
+        shell: bash
         run: |
-          # El icono se busca con el nombre del objeto (Data/Items/<Nombre>.yaml) y en Android
-          # las mayusculas importan. Si el PNG existe con otras mayusculas, se copia con el nombre exacto.
+          set -euo pipefail
+          perl fixcase.pl
+
+      - name: Arreglar iconos de objetos
+        shell: bash
+        run: |
+          set -euo pipefail
           find Graphics/Objects/Items -maxdepth 1 -name '*.png' | sed 's|.*/||; s|\.png$||' > /tmp/icons.txt
           find Data/Items -maxdepth 1 -name '*.yaml' | sed 's|.*/||; s|\.yaml$||' > /tmp/items.txt
           awk 'NR==FNR { icon[tolower($0)]=$0; next } { l=tolower($0); if ((l in icon) && icon[l] != $0) print icon[l] "|" $0 }' /tmp/icons.txt /tmp/items.txt > /tmp/pairs.txt
           n=0
           while IFS='|' read -r from to; do
+            [ -n "$from" ] || continue
             echo "icono: $from.png -> $to.png"
             cp "Graphics/Objects/Items/$from.png" "Graphics/Objects/Items/$to.png"
             n=$((n+1))
           done < /tmp/pairs.txt
           echo "iconos copiados: $n"
+
       - name: Dividir hoja de la nube
+        shell: bash
         run: |
-          apt-get update -qq && apt-get install -y -qq imagemagick
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq imagemagick
           cd "Graphics/Cutscenes/Mt Itoi Landscape"
           W=$(identify -format %w Mt_Itoi_Cloud.png)
           H=$(identify -format %h Mt_Itoi_Cloud.png)
+          (( W % 31 == 0 )) || { echo "::error::El ancho de la hoja de nubes no es divisible entre 31"; exit 1; }
           FW=$((W / 31))
           echo "hoja original: ${W}x${H}, cuadro: ${FW}x${H}"
           rm -f /tmp/cloud_*.png
           convert Mt_Itoi_Cloud.png -crop ${FW}x${H} +repage +adjoin /tmp/cloud_%02d.png
-          N=$(ls /tmp/cloud_*.png | wc -l)
+          N=$(find /tmp -maxdepth 1 -name 'cloud_*.png' | wc -l)
           echo "cuadros: $N"
-          [ "$N" = "31" ] || { echo "ERROR: se esperaban 31 cuadros"; exit 1; }
+          [ "$N" = "31" ] || { echo "::error::Se esperaban 31 cuadros"; exit 1; }
           montage /tmp/cloud_*.png -tile 4x8 -geometry ${FW}x${H}+0+0 -background none PNG32:/tmp/cloud_grid_out.png
           mv /tmp/cloud_grid_out.png Mt_Itoi_Cloud.png
           identify Mt_Itoi_Cloud.png
           cd ../../..
           sed -i 's/hframes = 31/hframes = 4\nvframes = 8/' "Nodes/Reusables/Mt Itoi Cloud.tscn"
           grep -n "frames" "Nodes/Reusables/Mt Itoi Cloud.tscn"
-          echo "=== Imagenes con ancho o alto mayor a 4096 ==="
-          find . -type f -iname "*.png" -not -path "./.import/*" -not -path "./.git/*" -print0 | xargs -0 -r identify -format "%w %h %d/%f\n" 2>/dev/null | awk '$1 > 4096 || $2 > 4096' | sort -rn | head -40
+          echo "=== Imágenes con ancho o alto mayor a 4096 ==="
+          find . -type f -iname "*.png" -not -path "./.import/*" -not -path "./.git/*" -print0 | xargs -0 -r identify -format "%w %h %d/%f\n" 2>/dev/null | awk '$1 > 4096 || $2 > 4096' | sort -rn | head -40 || true
+
       - name: Desactivar mouse emulado desde toque
+        shell: bash
         run: |
+          set -euo pipefail
           if grep -q 'emulate_mouse_from_touch' project.godot; then
             sed -i 's|pointing/emulate_mouse_from_touch=.*|pointing/emulate_mouse_from_touch=false|' project.godot
           elif grep -q '^\[input_devices\]' project.godot; then
@@ -74,72 +115,191 @@ jobs:
             printf '\n[input_devices]\n\npointing/emulate_mouse_from_touch=false\n' >> project.godot
           fi
           grep -n -A3 'input_devices' project.godot
+
       - name: Ajustar batching 2D
+        shell: bash
         run: |
-          LA="${{ github.event.inputs.lookahead }}"
-          if [ -n "$LA" ] && [ "$LA" != "4" ]; then
+          set -euo pipefail
+          if [ "$LOOKAHEAD" != "4" ]; then
             if grep -q 'item_reordering_lookahead' project.godot; then
-              sed -i "s|batching/parameters/item_reordering_lookahead=.*|batching/parameters/item_reordering_lookahead=$LA|" project.godot
+              sed -i "s|batching/parameters/item_reordering_lookahead=.*|batching/parameters/item_reordering_lookahead=$LOOKAHEAD|" project.godot
             else
-              sed -i "s|^\[rendering\]|[rendering]\n\nbatching/parameters/item_reordering_lookahead=$LA|" project.godot
+              sed -i "s|^\[rendering\]|[rendering]\n\nbatching/parameters/item_reordering_lookahead=$LOOKAHEAD|" project.godot
             fi
           fi
           grep -n -B1 -A2 'item_reordering' project.godot || echo "batching: valor por defecto (4)"
-      - name: Numero de version
+
+      - name: Número de versión
+        shell: bash
         run: |
+          set -euo pipefail
           sed -i "s|^version/code=.*|version/code=$GITHUB_RUN_NUMBER|; s|^version/name=.*|version/name=\"1.0.$GITHUB_RUN_NUMBER\"|" export_presets.cfg
           grep -n "^version/" export_presets.cfg
-      - name: Plantillas de exportacion
+
+      - name: Plantillas de exportación
+        shell: bash
         run: |
-          DEST=$HOME/.local/share/godot/templates/3.6.2.stable
-          mkdir -p $DEST
-          SRC=$(find /root /usr /opt -type d -name "3.6.2*" -path "*templates*" 2>/dev/null | head -1)
+          set -euo pipefail
+          DEST="$HOME/.local/share/godot/templates/3.6.2.stable"
+          mkdir -p "$DEST"
+          SRC=$(find /root /usr /opt -type d -name "3.6.2*" -path "*templates*" 2>/dev/null | head -1 || true)
           echo "SRC=$SRC"
           if [ -n "$SRC" ] && [ -f "$SRC/android_debug.apk" ]; then
-            cp -r $SRC/. $DEST/
+            cp -r "$SRC"/. "$DEST"/
           else
             echo "Descargando plantillas oficiales..."
-            wget -q -O /tmp/t.tpz https://github.com/godotengine/godot/releases/download/3.6.2-stable/Godot_v3.6.2-stable_export_templates.tpz
-            unzip -q /tmp/t.tpz -d /tmp/t
-            cp -r /tmp/t/templates/. $DEST/
+            wget -q -O /tmp/godot-templates.tpz https://github.com/godotengine/godot/releases/download/3.6.2-stable/Godot_v3.6.2-stable_export_templates.tpz
+            unzip -tq /tmp/godot-templates.tpz
+            unzip -q /tmp/godot-templates.tpz -d /tmp/godot-templates
+            cp -r /tmp/godot-templates/templates/. "$DEST"/
           fi
-          ls $DEST | grep -i android
-      - name: Importar recursos
+          test -s "$DEST/android_debug.apk"
+          test -s "$DEST/android_release.apk"
+          ls -lh "$DEST"/android_*.apk
+
+      - name: Importar recursos (dos pasadas verificadas)
+        shell: bash
         run: |
-          godot -v --editor --quit || true
-          godot -v --editor --quit || true
-      - name: Configurar Android
+          set -euo pipefail
+          for pass in 1 2; do
+            log="/tmp/godot-import-$pass.log"
+            echo "=== Importación $pass/2 ==="
+            if ! godot --path . --editor --quit > "$log" 2>&1; then
+              tail -n 120 "$log"
+              echo "::error::Godot falló durante la importación $pass"
+              exit 1
+            fi
+            tail -n 35 "$log"
+          done
+          if grep -E 'ERROR: (Cannot open file|Failed loading resource|Parse Error|SCRIPT ERROR|No loader found)' /tmp/godot-import-2.log; then
+            echo "::error::Persisten errores de carga o importación después de la segunda pasada"
+            exit 1
+          fi
+
+      - name: Configurar firma Android
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          JAVA_PATH=$(dirname $(dirname $(readlink -f $(which java))))
-          if [ -f debug.keystore.b64 ]; then
-            base64 -d debug.keystore.b64 > $HOME/debug.keystore
-            echo "Clave de firma FIJA (debug.keystore.b64): el APK se puede instalar encima del anterior"
+          set -euo pipefail
+          JAVA_PATH=$(dirname "$(dirname "$(readlink -f "$(which java)")")")
+          SETTINGS="$HOME/.config/godot/editor_settings-3.tres"
+          mkdir -p "$(dirname "$SETTINGS")"
+
+          if [ "$RELEASE_MODE" = "true" ]; then
+            : "${ANDROID_KEYSTORE_BASE64:?Falta el secreto ANDROID_KEYSTORE_BASE64}"
+            : "${ANDROID_KEYSTORE_PASSWORD:?Falta el secreto ANDROID_KEYSTORE_PASSWORD}"
+            : "${ANDROID_KEY_ALIAS:?Falta el secreto ANDROID_KEY_ALIAS}"
+            : "${ANDROID_KEY_PASSWORD:?Falta el secreto ANDROID_KEY_PASSWORD}"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$HOME/release.keystore"
+            test -s "$HOME/release.keystore"
+            keytool -list -keystore "$HOME/release.keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" >/dev/null
+            export GODOT_RELEASE_KEYSTORE="$HOME/release.keystore"
+            python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          path = Path("export_presets.cfg")
+          text = path.read_text()
+          section = "[preset.7.options]"
+          before, sep, after = text.partition(section)
+          if not sep:
+              raise SystemExit("No se encontró [preset.7.options] en export_presets.cfg")
+          keys = {
+              "keystore/release": os.environ["GODOT_RELEASE_KEYSTORE"],
+              "keystore/release_user": os.environ["ANDROID_KEY_ALIAS"],
+              "keystore/release_password": os.environ["ANDROID_KEY_PASSWORD"],
+          }
+          for key, value in keys.items():
+              after, count = re.subn(rf'(?m)^{re.escape(key)}=.*$', f'{key}={json.dumps(value)}', after, count=1)
+              if count != 1:
+                  raise SystemExit(f"No se pudo configurar {key}")
+          path.write_text(before + section + after)
+          PY
+            export GODOT_STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+            echo "Firma RELEASE configurada desde secretos de GitHub."
           else
-            keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android -keystore $HOME/debug.keystore -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
-            echo "AVISO: no existe debug.keystore.b64; se creo una clave NUEVA y este APK no se podra instalar encima del anterior"
+            if [ -f debug.keystore.b64 ]; then
+              base64 --decode debug.keystore.b64 > "$HOME/debug.keystore"
+              echo "Firma DEBUG con la clave de compatibilidad existente."
+            else
+              keytool -genkeypair -keyalg RSA -alias androiddebugkey -keypass android -keystore "$HOME/debug.keystore" -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
+              echo "::warning::Se generó una clave DEBUG nueva; las instalaciones anteriores podrían requerir reinstalación."
+            fi
+            export GODOT_DEBUG_KEYSTORE="$HOME/debug.keystore"
+            python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          path = Path("export_presets.cfg")
+          text = path.read_text()
+          section = "[preset.7.options]"
+          before, sep, after = text.partition(section)
+          if not sep:
+              raise SystemExit("No se encontró [preset.7.options] en export_presets.cfg")
+          keys = {
+              "keystore/debug": os.environ["GODOT_DEBUG_KEYSTORE"],
+              "keystore/debug_user": "androiddebugkey",
+              "keystore/debug_password": "android",
+          }
+          for key, value in keys.items():
+              after, count = re.subn(rf'(?m)^{re.escape(key)}=.*$', f'{key}={json.dumps(value)}', after, count=1)
+              if count != 1:
+                  raise SystemExit(f"No se pudo configurar {key}")
+          path.write_text(before + section + after)
+          PY
           fi
-          keytool -list -v -keystore $HOME/debug.keystore -storepass android | grep -i "SHA256"
-          SETTINGS=$HOME/.config/godot/editor_settings-3.tres
-          sed -i "s|export/android/java_sdk_path = \"\"|export/android/java_sdk_path = \"$JAVA_PATH\"|" $SETTINGS
-          sed -i "s|export/android/android_sdk_path = \"\"|export/android/android_sdk_path = \"/usr/lib/android-sdk\"|" $SETTINGS
-          sed -i "s|export/android/debug_keystore = \"\"|export/android/debug_keystore = \"$HOME/debug.keystore\"|" $SETTINGS
-          grep -i "export/android" $SETTINGS
-      - name: Exportar APK
+
+          if [ ! -f "$SETTINGS" ]; then
+            echo "::error::Godot no creó editor_settings-3.tres"
+            exit 1
+          fi
+          sed -i "s|export/android/java_sdk_path = \"\"|export/android/java_sdk_path = \"$JAVA_PATH\"|" "$SETTINGS"
+          sed -i "s|export/android/android_sdk_path = \"\"|export/android/android_sdk_path = \"/usr/lib/android-sdk\"|" "$SETTINGS"
+          sed -i "s|export/android/debug_keystore = \"\"|export/android/debug_keystore = \"$HOME/debug.keystore\"|" "$SETTINGS" || true
+          grep -i "export/android" "$SETTINGS" | sed -E 's/(password|keystore).*/\1 = [configurado]/I'
+
+      - name: Exportar y validar APK
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p build
-          if [ "${{ github.event.inputs.release }}" = "true" ]; then
+          log=/tmp/godot-export.log
+          if [ "$RELEASE_MODE" = "true" ]; then
             echo "=== MODO RELEASE ==="
-            sed -i "s|keystore/release=\"\"|keystore/release=\"$HOME/debug.keystore\"|; s|keystore/release_user=\"\"|keystore/release_user=\"androiddebugkey\"|; s|keystore/release_password=\"\"|keystore/release_password=\"android\"|" export_presets.cfg
-            grep -n "keystore/release" export_presets.cfg
-            godot -v --export "Android" build/mother-encore.apk 2>&1 | grep -v -e "VisualServer" -e "visual_server_raster" -e "Loading resource" -e "Cannot open file" -e "Failed loading resource" -e "load_interactive" -e "_load (core" | tail -60
+            if ! godot --path . --export "Android" build/mother-encore.apk > "$log" 2>&1; then
+              tail -n 120 "$log"
+              echo "::error::Godot no pudo exportar el APK RELEASE"
+              exit 1
+            fi
           else
             echo "=== MODO DEBUG ==="
-            godot -v --export-debug "Android" build/mother-encore.apk 2>&1 | grep -v -e "VisualServer" -e "visual_server_raster" -e "Loading resource" -e "Cannot open file" -e "Failed loading resource" -e "load_interactive" -e "_load (core" | tail -60
+            if ! godot --path . --export-debug "Android" build/mother-encore.apk > "$log" 2>&1; then
+              tail -n 120 "$log"
+              echo "::error::Godot no pudo exportar el APK DEBUG"
+              exit 1
+            fi
           fi
-          ls -la build
-          [ -f build/mother-encore.apk ] || { echo "ERROR: no se genero el APK"; exit 1; }
+          tail -n 60 "$log"
+          if grep -E 'ERROR: (Cannot open file|Failed loading resource|Parse Error|SCRIPT ERROR|No loader found)' "$log"; then
+            echo "::error::El registro de exportación contiene errores de recursos o scripts"
+            exit 1
+          fi
+
+          test -s build/mother-encore.apk || { echo "::error::No se generó un APK válido"; exit 1; }
+          unzip -tq build/mother-encore.apk
+          AAPT=$(find /usr/lib/android-sdk/build-tools -type f -name aapt 2>/dev/null | sort -V | tail -1)
+          APKSIGNER=$(find /usr/lib/android-sdk/build-tools -type f -name apksigner 2>/dev/null | sort -V | tail -1)
+          test -x "$AAPT" || { echo "::error::No se encontró aapt"; exit 1; }
+          test -x "$APKSIGNER" || { echo "::error::No se encontró apksigner"; exit 1; }
+          "$AAPT" dump badging build/mother-encore.apk | grep -m1 '^package:'
+          "$APKSIGNER" verify --verbose --print-certs build/mother-encore.apk
+          ls -lh build/mother-encore.apk
+
       - uses: actions/upload-artifact@v4
         with:
-          name: apk
+          name: mother-encore-${{ env.RELEASE_MODE == 'true' && 'release' || 'debug' }}-${{ github.run_number }}
           path: build/mother-encore.apk
-          
+          if-no-files-found: error
+          retention-days: 14
